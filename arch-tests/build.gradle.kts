@@ -1,22 +1,32 @@
+// Модуль архтестов. Копируется в другую репу как есть: версии записаны прямо здесь,
+// каталог версий проекта не нужен. Все настройки правил — в src/test/kotlin/.../ArchConfig.kt.
 plugins {
-    alias(libs.plugins.kotlin.jvm)
-}
-
-kotlin {
-    jvmToolchain(21)
+    // Версию не указываем: плагин Kotlin обычно уже подключён в корне проекта (Android-модули).
+    // Если Gradle пишет «Plugin [id: 'org.jetbrains.kotlin.jvm'] was not found» — добавьте `version "2.x.x"`.
+    id("org.jetbrains.kotlin.jvm")
 }
 
 dependencies {
-    testImplementation(libs.konsist)
-    testImplementation(platform(libs.junit.bom))
-    testImplementation(libs.junit.jupiter)
-    testRuntimeOnly(libs.junit.platform.launcher)
+    testImplementation("com.lemonappdev:konsist:0.18.1")
+    testImplementation(platform("org.junit:junit-bom:5.13.4"))
+    testImplementation("org.junit.jupiter:junit-jupiter")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
-tasks.test {
+tasks.withType<Test>().configureEach {
     useJUnitPlatform()
-    // Архтесты читают файлы, а не классы: пересобирать их нужно при любой правке исходников тестов.
-    inputs.dir(rootProject.file("app/src/androidTest"))
-    inputs.dir(rootProject.file("arch-violations"))
+    systemProperty("arch.rootDir", rootProject.projectDir.absolutePath)
+    testLogging { showStandardStreams = true }
+    // Архтесты читают исходники, а не собранные классы: Gradle не видит, что они изменились. Гоняем всегда.
     outputs.upToDateWhen { false }
+}
+
+// ./gradlew :arch-tests:updateBaseline — записать все нынешние нарушения в arch-tests/baseline/.
+tasks.register<Test>("updateBaseline") {
+    description = "Записывает нынешние нарушения архтестов в списки исключений"
+    group = "verification"
+    testClassesDirs = sourceSets["test"].output.classesDirs
+    classpath = sourceSets["test"].runtimeClasspath
+    systemProperty("arch.updateBaseline", "true")
+    filter { includeTestsMatching("*UiTestsArchTest") }
 }

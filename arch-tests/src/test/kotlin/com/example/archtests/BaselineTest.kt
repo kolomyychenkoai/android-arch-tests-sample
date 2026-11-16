@@ -1,36 +1,46 @@
 package com.example.archtests
 
 import com.lemonappdev.konsist.api.Konsist
-import com.lemonappdev.konsist.core.exception.KoAssertionFailedException
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.assertDoesNotThrow
-import org.junit.jupiter.api.assertThrows
+import org.junit.jupiter.api.io.TempDir
+import java.io.File
 
-/** Список исключений делает то, что обещает: пропускает названные файлы и не терпит мёртвых строк. */
+/** Список исключений: автозаполнение, пропуск записанных файлов, новые нарушения ловятся, мёртвые строки видны. */
 class BaselineTest {
 
-    private val dir = "arch-violations/no-sleeps"
-    private val scope get() = Konsist.scopeFromDirectory(dir)
+    private val dir = "arch-tests/violations/no-sleeps"
+    private val rule = UiTestRules(ArchSettings.EXAMPLE).noSleeps
+    private fun found() = rule.violations(Konsist.scopeFromDirectory(dir))
 
     @Test
-    fun withoutBaselineRuleFails() {
-        assertThrows<KoAssertionFailedException> { UiTestRules.noSleeps(scope) }
+    fun generatedBaselineMakesRuleGreen(@TempDir tmp: File) {
+        Baseline.write(rule.name, found(), root = tmp)
+        val entries = Baseline.entries(rule.name, root = tmp)
+        assertTrue(entries.isNotEmpty())
+        assertTrue(Baseline.filter(found(), entries).isEmpty())
     }
 
     @Test
-    fun baselinedFilesAreSkipped() {
-        val excluded = listOf("$dir/BadThreadSleepTest.kt", "$dir/BadSystemClockTest.kt", "$dir/BadDelayHelper.kt")
-        assertDoesNotThrow { UiTestRules.noSleeps(Baseline.exclude(scope, excluded)) }
+    fun newViolationIsCaughtDespiteBaseline(@TempDir tmp: File) {
+        val all = found()
+        val firstFile = all.first().path
+        Baseline.write(rule.name, all.filter { it.path == firstFile }, root = tmp)
+        val left = Baseline.filter(all, Baseline.entries(rule.name, root = tmp))
+        assertTrue(left.isNotEmpty(), "нарушения в файлах вне списка должны остаться")
+        assertTrue(left.none { it.path == firstFile })
     }
 
     @Test
-    fun partialBaselineStillCatchesTheRest() {
-        val excluded = listOf("$dir/BadThreadSleepTest.kt")
-        assertThrows<KoAssertionFailedException> { UiTestRules.noSleeps(Baseline.exclude(scope, excluded)) }
+    fun emptyResultRemovesFile(@TempDir tmp: File) {
+        Baseline.write(rule.name, found(), root = tmp)
+        Baseline.write(rule.name, emptyList(), root = tmp)
+        assertTrue(!Baseline.file(rule.name, tmp).exists())
     }
 
     @Test
-    fun deadEntryFails() {
-        assertThrows<IllegalStateException> { Baseline.exclude(scope, listOf("$dir/RemovedLongAgoTest.kt")) }
+    fun deadEntryIsReported() {
+        assertEquals(listOf("$dir/RemovedLongAgoTest.kt"), Baseline.missing(listOf("$dir/RemovedLongAgoTest.kt")))
     }
 }

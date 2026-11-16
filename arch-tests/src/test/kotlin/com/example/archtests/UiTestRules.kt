@@ -1,56 +1,46 @@
 package com.example.archtests
 
 import com.lemonappdev.konsist.api.container.KoScope
+import com.lemonappdev.konsist.api.declaration.combined.KoClassAndObjectDeclaration
 import com.lemonappdev.konsist.api.declaration.KoClassDeclaration
+import com.lemonappdev.konsist.api.declaration.KoFileDeclaration
 import com.lemonappdev.konsist.api.declaration.KoFunctionDeclaration
-import com.lemonappdev.konsist.api.verify.assertFalse
-import com.lemonappdev.konsist.api.verify.assertTrue
 
 /**
- * Правила для UI-тестов. Каждое правило — функция от набора файлов ([KoScope]):
- * одна и та же функция проверяет настоящие тесты ([UiTestsArchTest]) и плохие примеры
- * ([RulesCatchViolationsTest]). Так видно, что правило не только «зелёное», но и ловит нарушение.
+ * Правила для UI-тестов. Каждое правило — [Rule]: одно и то же проверяет настоящие тесты ([UiTestsArchTest]),
+ * плохие примеры ([RulesCatchViolationsTest]) и заполняет список исключений (`updateBaseline`).
  *
- * Текст ищем через `Regex.containsMatchIn`: `hasTextMatching` у Konsist требует совпадения всего текста.
- *
- * `strict = true`: если правилу нечего проверять (например, переименовали пакет), оно падает,
- * а не проходит молча.
- *
- * Чтобы перенести в рабочую репу — поменять константы ниже под свои пакеты и базовый класс.
+ * Все имена пакетов и классов — из [ArchSettings] (свои — в [ArchConfig]). Здесь их менять не нужно.
  */
-object UiTestRules {
-    /** Корень пакета UI-тестов. */
-    const val UITEST_ROOT = "com.example.catalog.uitest"
-
-    /** Корень пакета приложения: из тестов в него ходят только через support. */
-    const val APP_ROOT = "com.example.catalog"
-
-    /** Единственный класс приложения, который можно брать в экраны, — метки элементов. */
-    const val TAGS = "com.example.catalog.ui.Tags"
-
-    const val TESTS_PACKAGE = "..uitest.tests.."
-    const val SCREENS_PACKAGE = "..uitest.screens.."
-    const val BASE_TEST = "BaseTest"
-    const val SCREEN_PARENT = "ComposeScreen"
+class UiTestRules(private val s: ArchSettings) {
 
     // ---------- выборки ----------
 
     private fun KoClassDeclaration.isTestClass() =
         functions(includeNested = false).any { it.hasAnnotationWithName("Test") }
 
+    /**
+     * Экран — класс или объект (экраны Kaspresso на View — `object`) с родителем из [s.screenParents].
+     * Konsist отдаёт имя родителя вместе с параметром типа: `ComposeScreen<CatalogScreen>`.
+     */
+    private fun KoClassAndObjectDeclaration.isScreen() = parents().any { it.name.substringBefore('<') in s.screenParents }
+
     private fun KoScope.testClasses() = classes().filter { it.isTestClass() }
 
     private fun KoScope.testFunctions(): List<KoFunctionDeclaration> =
         functions().filter { it.hasAnnotationWithName("Test") }
 
-    /** Konsist отдаёт имя родителя вместе с параметром типа: `ComposeScreen<CatalogScreen>`. */
-    private fun KoClassDeclaration.isScreen() = parents().any { it.name.substringBefore('<') == SCREEN_PARENT }
+    private fun KoScope.screenClasses() = classesAndObjects().filter { it.isScreen() }
 
-    private fun KoScope.screenClasses() = classes().filter { it.isScreen() }
+    private fun KoScope.testFiles() = files.filter { it.hasPackage(s.testsPackage) }
 
-    private fun KoScope.testFiles() = files.filter { it.hasPackage(TESTS_PACKAGE) }
+    private fun KoScope.screenFiles() = files.filter { it.hasPackage(s.screensPackage) }
 
-    private fun KoScope.screenFiles() = files.filter { it.hasPackage(SCREENS_PACKAGE) }
+    /** Совпадения [regex] в коде файла без комментариев и строк. */
+    private fun Reporter.reportMatches(file: KoFileDeclaration, regex: Regex, message: (MatchResult) -> String) {
+        val code = KotlinCode.strip(file.text)
+        regex.findAll(code).forEach { report(file.path, KotlinCode.lineAt(code, it.range.first), message(it)) }
+    }
 
     // ---------- 1. Тест не трогает элементы напрямую ----------
 
@@ -62,137 +52,206 @@ object UiTestRules {
         "androidx.compose.ui.test.hasTestTag",
         "androidx.compose.ui.test.hasText",
         "io.github.kakaocup.compose.node.element.KNode",
+        // Kakao/Kaspresso на View: элементы KButton, KEditText, KRecyclerView…
+        "io.github.kakaocup.kakao.",
+        "com.kaspersky.kaspresso.screens",
     )
-    private val directUiCall = Regex("""\.(onNode\w*|onAllNodes\w*)\s*\(|\bonView\s*\(""")
+    private val directUiCall = Regex("""\.(onNode\w*|onAllNodes\w*)\s*\(|\bonView\s*\(|\bonData\s*\(""")
 
-    /** В классах тестов нет поиска элементов: ни Espresso, ни `compose.onNode…`, ни UiAutomator. Только экраны. */
-    fun testsUseScreensOnly(scope: KoScope) = scope.testFiles().assertFalse(
-        strict = true,
-        additionalMessage = "Тест ищет элемент сам. Добавьте элемент в экран (uitest/screens) и обращайтесь через него.",
-    ) { file ->
-        file.hasImport { imp -> directUiImports.any { imp.name.startsWith(it) } } || directUiCall.containsMatchIn(file.text)
+    val testsUseScreensOnly = Rule(
+        name = "tests-use-screens-only",
+        summary = "В тестах нет onView, compose.onNode…, UiAutomator, элементов Kakao — только экраны.",
+        subjects = { it.testFiles().size },
+    ) { scope ->
+        scope.testFiles().forEach { file ->
+            file.imports.filter { imp -> directUiImports.any { imp.name.startsWith(it) } }.forEach {
+                report(it, "тест берёт элементы сам (`${it.name}`) — добавьте элемент в экран (${s.screensPackage.trim('.')})")
+            }
+            reportMatches(file, directUiCall) { "тест ищет элемент сам (`${it.value.trim('(', ' ', '.')}`) — добавьте элемент в экран" }
+        }
     }
 
     // ---------- 2. Без пауз ----------
 
     private val sleepCall = Regex("""\b(Thread|SystemClock)\.sleep\s*\(|\bTimeUnit\.\w+\.sleep\s*\(|(?<![\w.])delay\s*\(""")
 
-    /** Нигде в UI-тестах нет `Thread.sleep`, `SystemClock.sleep`, `delay`. Ждать — проверкой экрана (Kaspresso повторяет её сам). */
-    fun noSleeps(scope: KoScope) = scope.files.assertFalse(
-        strict = true,
-        additionalMessage = "Пауза в тесте. Замените ожиданием элемента: Kaspresso повторяет проверку до таймаута.",
-    ) { sleepCall.containsMatchIn(it.text) }
+    val noSleeps = Rule(
+        name = "no-sleeps",
+        summary = "Нигде в UI-тестах нет Thread.sleep, SystemClock.sleep, delay — ждём проверкой (Kaspresso повторяет её сам).",
+        subjects = { it.files.size },
+    ) { scope ->
+        scope.files.forEach { file ->
+            reportMatches(file, sleepCall) { "пауза `${it.value.trimEnd('(', ' ')}` — замените ожиданием элемента" }
+        }
+    }
 
     // ---------- 3. Экраны: имя и место ----------
 
-    /** Каждый экран (наследник ComposeScreen) лежит в пакете screens и называется …Screen. */
-    fun screensAreNamedAndPlaced(scope: KoScope) = scope.screenClasses().assertTrue(
-        strict = true,
-        additionalMessage = "Экран должен лежать в uitest.screens и называться …Screen.",
-    ) { it.resideInPackage(SCREENS_PACKAGE) && it.name.endsWith("Screen") }
+    val screensAreNamedAndPlaced = Rule(
+        name = "screens-are-named-and-placed",
+        summary = "Экран (наследник ${s.screenParents.joinToString("/")}) лежит в пакете экранов и называется …Screen.",
+        subjects = { it.screenClasses().size },
+    ) { scope ->
+        scope.screenClasses().filterNot { it.resideInPackage(s.screensPackage) && it.name.endsWith("Screen") }.forEach {
+            report(it, "экран ${it.name} должен лежать в ${s.screensPackage.trim('.')} и называться …Screen")
+        }
+    }
 
-    /** В пакете screens нет ничего, кроме экранов. */
-    fun screensPackageHoldsOnlyScreens(scope: KoScope) = scope.screenFiles().flatMap { it.classes() }.assertTrue(
-        strict = true,
-        additionalMessage = "В uitest.screens лежит не экран. Помощники — в uitest.support.",
-    ) { it.isScreen() }
+    val screensPackageHoldsOnlyScreens = Rule(
+        name = "screens-package-holds-only-screens",
+        summary = "В пакете экранов нет ничего, кроме экранов.",
+        subjects = { it.screenFiles().size },
+    ) { scope ->
+        scope.screenFiles().flatMap { it.classesAndObjects() }.filterNot { it.isScreen() }.forEach {
+            report(it, "${it.name} в пакете экранов — не экран; помощникам место в support")
+        }
+    }
 
     // ---------- 4. Тесты: имя, место, родитель ----------
 
-    /** Класс с @Test лежит в пакете tests и называется …Test. */
-    fun testsAreNamedAndPlaced(scope: KoScope) = scope.testClasses().assertTrue(
-        strict = true,
-        additionalMessage = "Класс с тестами должен лежать в uitest.tests и называться …Test.",
-    ) { it.resideInPackage(TESTS_PACKAGE) && it.name.endsWith("Test") }
+    val testsAreNamedAndPlaced = Rule(
+        name = "tests-are-named-and-placed",
+        summary = "Класс с @Test лежит в пакете тестов и называется …Test.",
+        subjects = { it.testClasses().size },
+    ) { scope ->
+        scope.testClasses().filterNot { it.resideInPackage(s.testsPackage) && it.name.endsWith("Test") }.forEach {
+            report(it, "класс тестов ${it.name} должен лежать в ${s.testsPackage.trim('.')} и называться …Test")
+        }
+    }
 
-    /** Каждый класс тестов наследует BaseTest напрямую: одна точка настройки, тесты не наследуют друг друга. */
-    fun testsExtendBaseTest(scope: KoScope) = scope.testClasses().assertTrue(
-        strict = true,
-        additionalMessage = "Класс тестов должен наследовать $BASE_TEST напрямую.",
-    ) { it.hasParentWithName(BASE_TEST) }
+    val testsExtendBaseTest = Rule(
+        name = "tests-extend-base-test",
+        summary = "Класс тестов наследует ${s.baseTest} напрямую — не другой тест.",
+        subjects = { it.testClasses().size },
+    ) { scope ->
+        scope.testClasses().filterNot { it.hasParentWithName(s.baseTest) }.forEach {
+            report(it, "${it.name} должен наследовать ${s.baseTest} напрямую")
+        }
+    }
 
     // ---------- 5. Направление зависимостей ----------
 
-    /** Экраны не знают о тестах и помощниках; из приложения берут только метки [TAGS]. */
-    fun screensDependOnlyOnTags(scope: KoScope) = scope.screenFiles().assertFalse(
-        strict = true,
-        additionalMessage = "Экран импортирует лишнее. Из нашего кода экрану можно только $TAGS.",
-    ) { file -> file.hasImport { it.name.startsWith("$APP_ROOT.") && it.name != TAGS } }
+    val screensDependOnlyOnTags = Rule(
+        name = "screens-depend-only-on-tags",
+        summary = "Экран берёт из нашего кода только ${s.screenAllowedAppImports.joinToString()}.",
+        subjects = { it.screenFiles().size },
+    ) { scope ->
+        scope.screenFiles().forEach { file ->
+            file.imports.filter { it.name.startsWith("${s.appRoot}.") && it.name !in s.screenAllowedAppImports }.forEach {
+                report(it, "экран импортирует `${it.name}` — экрану можно только ${s.screenAllowedAppImports.joinToString()}")
+            }
+        }
+    }
 
-    /** Тесты не берут код приложения напрямую — только через uitest.support (данные, сервер) и экраны. */
-    fun testsDoNotUseAppCode(scope: KoScope) = scope.testFiles().assertFalse(
-        strict = true,
-        additionalMessage = "Тест импортирует код приложения. Данные — через Fixtures, элементы — через экраны.",
-    ) { file -> file.hasImport { it.name.startsWith("$APP_ROOT.") && !it.name.startsWith("$UITEST_ROOT.") } }
+    val testsDoNotUseAppCode = Rule(
+        name = "tests-do-not-use-app-code",
+        summary = "Тест не импортирует код приложения: данные — через Fixtures, элементы — через экраны.",
+        subjects = { it.testFiles().size },
+    ) { scope ->
+        scope.testFiles().forEach { file ->
+            file.imports.filter { it.name.startsWith("${s.appRoot}.") && !it.name.startsWith("${s.uiTestRoot}.") }.forEach {
+                report(it, "тест импортирует код приложения (`${it.name}`)")
+            }
+        }
+    }
 
     // ---------- 6. Метки Allure ----------
 
-    /** У каждого класса тестов есть @Feature или @Epic. */
-    fun testClassesHaveFeature(scope: KoScope) = scope.testClasses().assertTrue(
-        strict = true,
-        additionalMessage = "Нет @Feature (или @Epic) у класса тестов — в отчёте Allure тест не попадёт в раздел.",
-    ) { it.hasAnnotationWithName("Feature", "Epic") }
+    val testClassesHaveFeature = Rule(
+        name = "test-classes-have-feature",
+        summary = "У класса тестов есть ${s.featureAnnotations.joinToString(" или ") { "@$it" }}.",
+        subjects = { it.testClasses().size },
+    ) { scope ->
+        scope.testClasses().filterNot { c -> s.featureAnnotations.any { c.hasAnnotationWithName(it) } }.forEach {
+            report(it, "${it.name}: нет @${s.featureAnnotations.first()} — тест не попадёт в раздел отчёта")
+        }
+    }
 
-    /** У каждого теста есть @DisplayName — понятное имя в отчёте. */
-    fun testsHaveDisplayName(scope: KoScope) = scope.testFunctions().assertTrue(
-        strict = true,
-        additionalMessage = "Нет @DisplayName у теста — в отчёте будет имя метода.",
-    ) { it.hasAnnotationWithName("DisplayName") }
+    val testsHaveDisplayName = Rule(
+        name = "tests-have-display-name",
+        summary = "У каждого теста есть @${s.displayNameAnnotation}.",
+        subjects = { it.testFunctions().size },
+    ) { scope ->
+        scope.testFunctions().filterNot { it.hasAnnotationWithName(s.displayNameAnnotation) }.forEach {
+            report(it, "${it.name}: нет @${s.displayNameAnnotation} — в отчёте будет имя метода")
+        }
+    }
 
     // ---------- 7. Метки элементов — из одного места ----------
 
     private val literalTag = Regex("""hasTestTag\s*\(\s*"""")
 
-    /** В экранах метки берутся из [TAGS], а не строкой: строку не заметят, когда метку переименуют в приложении. */
-    fun screensUseTagsConstants(scope: KoScope) = scope.screenFiles().assertFalse(
-        strict = true,
-        additionalMessage = "Метка элемента строкой. Возьмите константу из $TAGS.",
-    ) { literalTag.containsMatchIn(it.text) }
+    val screensUseTagsConstants = Rule(
+        name = "screens-use-tags-constants",
+        summary = "В экранах нет hasTestTag(\"строка\") — только константы из ${s.tags}.",
+        subjects = { it.screenFiles().size },
+    ) { scope ->
+        scope.screenFiles().forEach { file ->
+            reportMatches(file, literalTag) { "метка элемента строкой — возьмите константу из ${s.tags}" }
+        }
+    }
 
     // ---------- 8. Тест разбит на шаги ----------
 
-    /** Тело теста — `run { step(…) }` Kaspresso: шаги видны в логе и в отчёте. */
-    fun testsAreSplitIntoSteps(scope: KoScope) = scope.testFunctions().assertTrue(
-        strict = true,
-        additionalMessage = "Тест без шагов. Оберните тело в run { step(\"…\") { … } }.",
-    ) { Regex("""\brun\s*\{""").containsMatchIn(it.text) && it.hasTextContaining("step(") }
+    private val runBlock = Regex("""\brun\s*\{""")
+    private val stepCall = Regex("""\bstep\s*\(""")
+
+    val testsAreSplitIntoSteps = Rule(
+        name = "tests-are-split-into-steps",
+        summary = "Тело теста — run { step(\"…\") { … } }.",
+        subjects = { it.testFunctions().size },
+    ) { scope ->
+        scope.testFunctions().forEach { fn ->
+            val code = KotlinCode.strip(fn.text)
+            if (!runBlock.containsMatchIn(code) || !stepCall.containsMatchIn(code)) {
+                report(fn, "${fn.name}: тест без шагов — оберните тело в run { step(\"…\") { … } }")
+            }
+        }
+    }
 
     // ---------- 9. Нет общего состояния между тестами ----------
 
-    private val topLevelVar = Regex("""(?m)^(?:private |internal )?(?:lateinit )?var\s""")
-
-    /** В файлах тестов нет `var` на уровне файла и в companion object: тесты не должны зависеть от порядка. */
-    fun noSharedMutableState(scope: KoScope) = scope.testFiles().assertFalse(
-        strict = true,
-        additionalMessage = "Общее изменяемое состояние в файле тестов: тесты начнут зависеть от порядка запуска.",
-    ) { file ->
-        topLevelVar.containsMatchIn(file.text) ||
-            file.companionObjects().any { obj -> obj.properties().any { it.isVar } }
+    val noSharedMutableState = Rule(
+        name = "no-shared-mutable-state",
+        summary = "В файлах тестов нет var на уровне файла и в companion object.",
+        subjects = { it.testFiles().size },
+    ) { scope ->
+        scope.testFiles().forEach { file ->
+            file.properties(includeNested = false).filter { it.isVar }.forEach {
+                report(it, "var ${it.name} на уровне файла — общее состояние между тестами")
+            }
+            file.companionObjects().flatMap { it.properties() }.filter { it.isVar }.forEach {
+                report(it, "var ${it.name} в companion object — общее состояние между тестами")
+            }
+        }
     }
 
     // ---------- 10. Отключённый тест — с причиной ----------
 
-    /** `@Ignore` только с причиной: `@Ignore("TASK-123: …")`. */
-    fun ignoreHasReason(scope: KoScope) = (scope.testFunctions() + scope.testClasses()).assertFalse(
-        strict = true,
-        additionalMessage = "@Ignore без причины. Напишите, почему и до какой задачи: @Ignore(\"TASK-123: …\").",
-    ) { decl -> decl.annotations.any { it.name == "Ignore" && !it.hasArguments() } }
+    val ignoreHasReason = Rule(
+        name = "ignore-has-reason",
+        summary = "@Ignore только с причиной: @Ignore(\"TASK-123: …\").",
+        subjects = { it.testFunctions().size },
+    ) { scope ->
+        (scope.testFunctions() + scope.testClasses()).forEach { decl ->
+            decl.annotations.filter { it.name == "Ignore" }.forEach { ann ->
+                val reason = ann.arguments.firstOrNull()?.text?.trim('"', ' ').orEmpty()
+                if (reason.isEmpty()) report(decl, "${decl.name}: @Ignore без причины — напишите, почему и до какой задачи")
+            }
+        }
+    }
 
-    /** Все правила: имя → проверка. По этому списку идут оба набора тестов. */
-    val all: Map<String, (KoScope) -> Unit> = linkedMapOf(
-        "tests-use-screens-only" to ::testsUseScreensOnly,
-        "no-sleeps" to ::noSleeps,
-        "screens-are-named-and-placed" to ::screensAreNamedAndPlaced,
-        "screens-package-holds-only-screens" to ::screensPackageHoldsOnlyScreens,
-        "tests-are-named-and-placed" to ::testsAreNamedAndPlaced,
-        "tests-extend-base-test" to ::testsExtendBaseTest,
-        "screens-depend-only-on-tags" to ::screensDependOnlyOnTags,
-        "tests-do-not-use-app-code" to ::testsDoNotUseAppCode,
-        "test-classes-have-feature" to ::testClassesHaveFeature,
-        "tests-have-display-name" to ::testsHaveDisplayName,
-        "screens-use-tags-constants" to ::screensUseTagsConstants,
-        "tests-are-split-into-steps" to ::testsAreSplitIntoSteps,
-        "no-shared-mutable-state" to ::noSharedMutableState,
-        "ignore-has-reason" to ::ignoreHasReason,
+    /** Все правила. По этому списку идут проверка, плохие примеры и список исключений. */
+    private val every = listOf(
+        testsUseScreensOnly, noSleeps, screensAreNamedAndPlaced, screensPackageHoldsOnlyScreens,
+        testsAreNamedAndPlaced, testsExtendBaseTest, screensDependOnlyOnTags, testsDoNotUseAppCode,
+        testClassesHaveFeature, testsHaveDisplayName, screensUseTagsConstants, testsAreSplitIntoSteps,
+        noSharedMutableState, ignoreHasReason,
     )
+
+    /** Все правила, включая выключенные. */
+    val all: List<Rule> = every
+
+    /** Правила без выключенных в [ArchSettings.disabledRules]. */
+    val enabled: List<Rule> get() = every.filter { it.name !in s.disabledRules }
 }

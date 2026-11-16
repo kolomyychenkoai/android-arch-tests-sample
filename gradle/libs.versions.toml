@@ -10,13 +10,11 @@ serialization = "1.12.0"
 okhttp = "5.5.1"
 retrofit = "3.0.0"
 junit = "4.13.2"
-junitJupiter = "5.13.4"
 androidxTestRunner = "1.7.0"
 androidxTestRules = "1.7.0"
 androidxTestExtJunit = "1.3.0"
 kaspresso = "1.6.1"
 allureKotlin = "2.4.0"
-konsist = "0.18.1"
 
 [libraries]
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
@@ -42,10 +40,6 @@ kaspresso = { module = "com.kaspersky.android-components:kaspresso", version.ref
 kaspresso-compose = { module = "com.kaspersky.android-components:kaspresso-compose-support", version.ref = "kaspresso" }
 allure-kotlin-android = { module = "io.qameta.allure:allure-kotlin-android", version.ref = "allureKotlin" }
 allure-kotlin-junit4 = { module = "io.qameta.allure:allure-kotlin-junit4", version.ref = "allureKotlin" }
-konsist = { module = "com.lemonappdev:konsist", version.ref = "konsist" }
-junit-bom = { module = "org.junit:junit-bom", version.ref = "junitJupiter" }
-junit-jupiter = { module = "org.junit.jupiter:junit-jupiter" }
-junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
