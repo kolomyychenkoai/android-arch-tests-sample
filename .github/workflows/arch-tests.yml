@@ -1,0 +1,28 @@
+name: arch-tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  arch-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      # Android SDK на ubuntu-latest уже стоит (ANDROID_HOME); setup-android@v3
+      # падал на устаревшем пакете «tools».
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Архтесты
+        run: ./gradlew :arch-tests:test
+      - name: Сборка UI-тестов (что они компилируются)
+        run: ./gradlew :app:assembleDebugAndroidTest
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: arch-tests-report
+          path: arch-tests/build/reports/tests/test
